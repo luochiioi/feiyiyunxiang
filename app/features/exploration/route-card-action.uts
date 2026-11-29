@@ -1,0 +1,56 @@
+import type { RunProgress } from './catalog.uts'
+import type { RouteSummary } from './types.uts'
+
+export type RouteCardAction = {
+  kind: 'outdoor' | 'exhibit' | 'tasks' | 'story' | 'review'
+  label: string
+  detail: string
+  routeId: string
+  nodeId: string | null
+  runId: string | null
+}
+
+export function resolveRouteCardAction(route: RouteSummary, run: RunProgress | null, progressUnavailable: boolean): RouteCardAction {
+  const routeId = route.id
+  const tasks: RouteCardAction = {
+    kind: 'tasks', label: '查看路线任务', detail: '查看路线的任务与解锁条件',
+    routeId, nodeId: null, runId: null
+  }
+  if (progressUnavailable) return { ...tasks, detail: '暂时无法读取探索进度' }
+
+  if (run == null || run.routeId !== routeId || (run.purpose ?? 'solo') !== 'solo') {
+    const next = route.nextNodeId
+    if (next == null || next.length === 0) return tasks
+    return {
+      kind: 'outdoor', label: '去馆外打卡', detail: '前往路线首站',
+      routeId, nodeId: next.startsWith(routeId + ':') ? next : routeId + ':' + next, runId: null
+    }
+  }
+
+  const snapshot = run.snapshot
+  if (snapshot == null || snapshot.id !== routeId || snapshot.nodes == null) return tasks
+  const completed = run.completed ?? []
+  const next = snapshot.nodes.find(node => !completed.includes(node.id) &&
+    (node.afterClue == null || completed.includes(node.afterClue!)))
+  if (next != null) {
+    return { kind: 'outdoor', label: '去馆外打卡', detail: '下一站 · ' + next.title,
+      routeId, nodeId: routeId + ':' + next.id, runId: run.runId }
+  }
+
+  const exhibit = snapshot.exhibit
+  if (exhibit != null && run.exhibitCompleted !== true) {
+    return { kind: 'exhibit', label: '进馆找彩蛋', detail: exhibit.title,
+      routeId, nodeId: routeId + ':' + exhibit.id, runId: run.runId }
+  }
+
+  const activities = run.activities ?? []
+  if (snapshot.nodes.some(node => !completed.includes(node.id)) ||
+      (snapshot.activities ?? []).some(activity => !activities.includes(activity.id)) ||
+      (snapshot.exhibitTitle != null && run.exhibitCompleted !== true) ||
+      run.done < run.total) return tasks
+
+  if ((snapshot.chapters?.length ?? 0) > 0) {
+    return { kind: 'story', label: '继续剧情', detail: '本次探索已完成', routeId, nodeId: null, runId: null }
+  }
+  return { kind: 'review', label: '回看路线', detail: '本次探索已完成', routeId, nodeId: null, runId: null }
+}
