@@ -1,37 +1,39 @@
 <template>
-  <view v-if="route != null" class="route-panel">
-    <button class="route-toggle" :aria-expanded="expanded" @click="emit('toggle')">
+  <view v-if="route != null && action != null" class="route-panel">
+    <view class="route-heading">
       <image class="route-icon" src="/static/map/route.png" mode="aspectFit" />
       <view class="route-copy">
-        <text class="route-name">当前路线 · {{ route.name }}</text>
-        <text class="route-meta">探索进度 {{ route.done }} / {{ route.total }}</text>
+        <text class="route-name">{{ route.name }}</text>
+        <text class="route-meta">已完成 {{ route.done }} / {{ route.total }}</text>
       </view>
-      <text class="route-meta">{{ expanded ? '收起 ⌄' : '展开 ⌃' }}</text>
-    </button>
-    <view v-if="expanded" class="route-task">
-      <text class="route-name">{{ nextNode != null ? '下一站 · ' + nextNode.title : (route.done < route.total ? '还有文化任务待完成' : '本次探索已完成') }}</text>
-      <text v-if="nextNode != null" class="route-meta">定位与照片凭证仅自己可见</text>
-      <button v-if="nextNode != null" class="task-button" @click="emit('continue-task', nextNode.id)">前往私密打卡</button>
-      <button v-else class="task-button" @click="openRouteDetail(route.id)">查看路线任务</button>
+      <button class="route-toggle" tabindex="0" :aria-expanded="expanded" @click="emit('toggle')">{{ expanded ? '收起' : '展开' }}</button>
     </view>
+    <button class="task-button" tabindex="0" @click="emit('continue-task')">{{ action.label }}</button>
+    <text v-if="expanded" class="route-task">{{ action.detail }}</text>
   </view>
 </template>
 
 <script setup lang="uts">
-import type { RouteNode, RouteSummary } from '@/features/exploration/types.uts'
-import { openRouteDetail } from '@/features/navigation.uts'
-defineProps<{ route: RouteSummary | null, nextNode: RouteNode | null, expanded: boolean }>()
-const emit = defineEmits<{ (event: 'toggle'): void, (event: 'continue-task', nodeId: string): void }>()
+import type { RouteSummary } from '@/features/exploration/types.uts'
+import type { RouteCardAction } from '@/features/exploration/route-card-action.uts'
+defineProps<{ route: RouteSummary | null, action: RouteCardAction | null, expanded: boolean }>()
+const emit = defineEmits<{ (event: 'toggle'): void, (event: 'continue-task'): void }>()
 </script>
 
 <style scoped>
-.route-panel { border-radius: 24px; background: #fffff4; box-shadow: 0 4px 16px #44573624; overflow: hidden; }
-.route-toggle { display: flex; align-items: center; gap: 10px; padding: 8px 14px; margin: 0; width: 100%; min-height: 52px; text-align: left; background: transparent; line-height: 1.3; }
-.route-toggle::after, .task-button::after { border: 0; }
+.route-panel { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid #e4ead7; border-radius: 24px; background: #fffff4; box-shadow: 0 4px 16px #44573624; }
+.route-heading { display: flex; flex-direction: row; align-items: center; gap: 10px; }
 .route-icon { width: 32px; height: 32px; flex-shrink: 0; }
 .route-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; }
-.route-name { color: #443622; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
-.route-meta { color: #5e684f; font-size: 11px; flex-shrink: 0; }
-.route-task { display: flex; flex-direction: column; gap: 7px; padding: 11px 15px 13px; border-top: 1px solid #e4ead7; background: #eef5e4; }
-.task-button { width: 100%; margin: 0; background: #426240; color: white; border-radius: 14px; font-size: 14px; line-height: 38px; }
+.route-name, .route-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.route-name { max-height: 40px; color: #443622; font-size: 15px; font-weight: 700; line-height: 20px; }
+.route-meta { color: #5e684f; font-size: 12px; line-height: 16px; }
+.route-toggle, .task-button { min-height: 44px; margin: 0; padding: 0; border-radius: 14px; line-height: 44px; }
+.route-toggle { flex-shrink: 0; width: 52px; background: #edf0e1; color: #42563a; font-size: 13px; }
+.task-button { width: 100%; background: #426240; color: white; font-size: 14px; font-weight: 700; }
+.route-task { max-height: 36px; padding: 0 2px; color: #5e684f; font-size: 13px; line-height: 18px; }
+.route-toggle::after, .task-button::after { border: 0; }
+/* #ifdef WEB */
+.route-toggle:focus-visible, .task-button:focus-visible { outline: 2px solid #42563a; outline-offset: 2px; }
+/* #endif */
 </style>

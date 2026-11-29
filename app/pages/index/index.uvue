@@ -1,7 +1,7 @@
 <template>
   <view class="home">
     <RouteMap :nodes="nodes" :route-id="route?.id ?? null" :selected-node-id="mapState.selectedNodeId" :viewport="commandedViewport"
-      :current-location="currentLocation" @node-select="openNode" @viewport-change="saveViewport" />
+      :current-location="currentLocation" @node-select="openNode" @viewport-interaction="beginMapInteraction" @viewport-change="saveViewport" />
     <view class="home-header" :style="{ top: statusBar + 7 + 'px' }">
       <text class="home-title">{{ route == null ? '非遗云享' : route.name }}</text>
       <text class="home-caption">{{ demoEnabled ? '开发演示 · ' : '' }}{{ route == null ? (nodes.length > 0 ? '点图钉查看打卡点' : '从路线开始探索') : route.region + ' · 博物馆探索' }}</text>
@@ -32,8 +32,8 @@
       <button class="node-action" @click="openCheckin(selectedNode.id)">{{ selectedNode.checked ? '查看我的打卡' : '去打卡' }}</button>
     </view>
     <view v-else-if="route != null" class="home-bottom">
-      <CurrentRoutePanel :route="route" :next-node="nextNode" :expanded="mapState.panelExpanded"
-        @toggle="togglePanel" @continue-task="openCheckin" />
+      <CurrentRoutePanel :route="route" :action="routeAction" :expanded="mapState.panelExpanded"
+        @toggle="togglePanel" @continue-task="continueRoute" />
     </view>
   </view>
 </template>
@@ -44,10 +44,13 @@ import RouteMap from '@/components/exploration/RouteMap.uvue'
 import MapSideActions from '@/components/exploration/MapSideActions.uvue'
 import CurrentRoutePanel from '@/components/exploration/CurrentRoutePanel.uvue'
 import { demoEnabled } from '@/features/demo-mode.uts'
-import { findNode, findRoute, listNodes, published, refreshCatalog } from '@/features/exploration/catalog.uts'
+import { findRoute, listNodes, published, refreshCatalog, savedRunId, verifiedActiveRun } from '@/features/exploration/catalog.uts'
+import { resolveRouteCardAction } from '@/features/exploration/route-card-action.uts'
+import type { RouteCardAction } from '@/features/exploration/route-card-action.uts'
 import { mapState, dispatchMapEvent } from '@/features/exploration/map-store.uts'
-import type { MapPosition, MapViewport } from '@/features/exploration/types.uts'
-import { openCheckin, openPage } from '@/features/navigation.uts'
+import type { MapPosition, MapViewport, RouteSummary } from '@/features/exploration/types.uts'
+import { openCheckin, openPage, openRouteDetail } from '@/features/navigation.uts'
+import { session } from '@/features/api.uts'
 import { hasUnreadNotifications, refreshNotificationsSummary } from '@/features/notifications.uts'
 
 let homeMessagesVisible = false, homeMessagesRefreshing = false
@@ -72,18 +75,18 @@ function stopHomeMessages(): void {
 }
 
 // #ifdef MP-WEIXIN
-import { api, session } from '@/features/api.uts'
+import { api } from '@/features/api.uts'
 import { stepsPath } from '@/features/steps.uts'
 import type { StepStatus } from '@/features/steps.uts'
 import { syncWechatSteps } from '@/features/step-sync.uts'
 // #endif
 
 const statusBar = uni.getWindowInfo().statusBarHeight ?? 0
-const route = computed(() => findRoute(mapState.value.routeId))
+const route = computed(() => routeForCard(mapState.value.routeId))
 const nodes = computed(() => listNodes(mapState.value.routeId))
 const selectedNode = computed(() => nodes.value.find(node => node.id === mapState.value.selectedNodeId) ?? null)
-const nextNode = computed(() => findNode(route.value?.nextNodeId ?? null))
-const railBottom = computed(() => 'calc(' + (selectedNode.value != null ? 180 : route.value == null ? 14 : mapState.value.panelExpanded ? 220 : 85) + 'px + env(safe-area-inset-bottom))')
+const routeAction = computed(() => route.value == null ? null : actionForRoute(route.value!))
+const railBottom = computed(() => 'calc(' + (selectedNode.value != null ? 180 : route.value == null ? 14 : mapState.value.panelExpanded ? 194 : 150) + 'px + env(safe-area-inset-bottom))')
 const commandedViewport = shallowRef<MapViewport>(mapState.value.viewport)
 const currentLocation = shallowRef<MapPosition | null>(null)
 const locating = ref(false)
@@ -121,25 +124,99 @@ async function refreshTodaySteps(): Promise<void> {
 // #ifndef MP-WEIXIN
 const stepsHeaderHeight = 0
 // #endif
-onShow(async () => {
+let catalogVisible = false
+let firstCatalogShow = true
+let catalogRequest = 0
+let mapInteracted = false
+const initialHomeMap = mapState.value
+
+onShow(() => {
+  catalogVisible = true
+  commandedViewport.value = mapState.value.viewport
+  const restore = firstCatalogShow && mapState.value === initialHomeMap &&
+    mapState.value.routeId == null && mapState.value.selectedNodeId == null && !mapInteracted
+  firstCatalogShow = false
+  return refreshHomeCatalog(restore)
+})
+onHide(stopHomeCatalog)
+onUnload(stopHomeCatalog)
+watch(() => session.value?.uid, () => {
+  ++catalogRequest
+  if (catalogVisible) refreshHomeCatalog(false)
+}, { flush: 'sync' })
+
+function stopHomeCatalog(): void {
+  catalogVisible = false
+  ++catalogRequest
+}
+
+async function refreshHomeCatalog(restore: boolean): Promise<void> {
+  const call = ++catalogRequest
+  const state = mapState.value
+  const uid = session.value?.uid
   await refreshCatalog()
-  const selected = mapState.value.routeId
-  if (selected == null) return
-  const combined = published.value.find(item => item.cultureSourceRoutes?.includes(selected) === true)
+  if (!catalogVisible || call !== catalogRequest || session.value?.uid !== uid ||
+      mapState.value !== state || mapInteracted || state.selectedNodeId != null) return
+
+  if (state.routeId == null) {
+    if (!restore || uid == null) return
+    const run = verifiedActiveRun()
+    if (run != null) dispatchMapEvent({ type: 'select-route', routeId: run.routeId, viewport: run.snapshot.viewport })
+    return
+  }
+  const combined = published.value.find(item => item.cultureSourceRoutes?.includes(state.routeId!) === true)
   if (combined != null) {
     dispatchMapEvent({ type: 'select-route', routeId: combined.id, viewport: findRoute(combined.id)?.viewport ?? combined.viewport })
   }
-})
+}
 
 watch(() => mapState.value.routeId, () => {
+  mapInteracted = false
   commandedViewport.value = mapState.value.viewport
-})
+}, { flush: 'sync' })
+
+function beginMapInteraction(): void {
+  mapInteracted = true
+}
+
+function routeForCard(routeId: string | null): RouteSummary | null {
+  if (routeId == null) return null
+  const summary = findRoute(routeId)
+  const run = verifiedActiveRun()
+  if (summary == null || run?.routeId !== routeId) return summary
+  return { ...summary, done: run!.done, total: run!.total }
+}
+
+function actionForRoute(item: RouteSummary): RouteCardAction {
+  const run = verifiedActiveRun()
+  const unavailable = !demoEnabled && run == null && savedRunId().length > 0
+  const action = resolveRouteCardAction(item, run, unavailable)
+  if (action.kind === 'outdoor' && action.runId == null) {
+    const point = listNodes(item.id).find(node => node.id === item.nextNodeId)
+    if (point != null) return { ...action, detail: '下一站 · ' + point.title }
+  }
+  return action
+}
+
+function continueRoute(): void {
+  const item = routeForCard(mapState.value.routeId)
+  if (item == null || selectedNode.value != null) return
+  const action = actionForRoute(item)
+  if (action.nodeId != null) {
+    openCheckin(demoEnabled ? (item.nextNodeId ?? action.nodeId!) : action.nodeId!, action.runId)
+  } else if (action.kind === 'story') {
+    openPage('/packages/story/story/story?routeId=' + encodeURIComponent(item.id))
+  } else {
+    openRouteDetail(item.id)
+  }
+}
 
 function clearRoute(): void {
   dispatchMapEvent({ type: 'clear-route' })
 }
 
 function saveViewport(viewport: MapViewport): void {
+  beginMapInteraction()
   dispatchMapEvent({ type: 'set-viewport', viewport })
 }
 function moveMap(viewport: MapViewport): void {

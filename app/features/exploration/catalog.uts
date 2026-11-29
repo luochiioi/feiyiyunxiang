@@ -1,4 +1,4 @@
-import { shallowRef } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { api, secured, session, requestId, login } from '../api.uts'
 import { demoEnabled } from '../demo-mode.uts'
 import { demoNodes, demoRoutes } from './demo-fixtures.uts'
@@ -12,38 +12,90 @@ export type RunProgress = { runId: string, routeId: string, version: string, pur
 export const published = shallowRef<PublishedRoute[]>([])
 export const activeRun = shallowRef<RunProgress | null>(null)
 export const catalogError = shallowRef(false)
+type RunOwner = { uid: string, run: RunProgress | null }
+const runOwner = shallowRef<RunOwner | null>(null)
+let accountGeneration = 0
+let catalogGeneration = 0
+let progressGeneration = 0
+
+watch(() => session.value?.uid, () => {
+  ++accountGeneration
+  runOwner.value = null
+  activeRun.value = null
+}, { flush: 'sync' })
+
+export function savedRunId(): string {
+  const uid = session.value?.uid
+  if (uid == null) return ''
+  return (uni.getStorageSync('fy-run-' + uid) as string | null) ?? ''
+}
+
+function isSoloSnapshot(run: RunProgress): boolean {
+  return (run.purpose ?? 'solo') === 'solo' && run.snapshot != null &&
+    run.snapshot.id === run.routeId && run.snapshot.nodes != null
+}
+
+export function verifiedActiveRun(): RunProgress | null {
+  const run = activeRun.value
+  const owner = runOwner.value
+  if (run == null || owner == null || owner.uid !== session.value?.uid || owner.run !== run) return null
+  return run.runId === savedRunId() && isSoloSnapshot(run) ? run : null
+}
+
+function setActiveRun(uid: string, run: RunProgress | null): void {
+  runOwner.value = { uid, run }
+  activeRun.value = run
+}
+
 export async function refreshCatalog(): Promise<boolean> {
   if (demoEnabled) return true
+  const call = ++catalogGeneration
+  const progressCall = ++progressGeneration
+  const account = accountGeneration
+  const uid = session.value?.uid
+  const runId = savedRunId()
   let loaded = false
   try {
     const routes = await api<PublishedRoute[]>('catalog')
-    const official = routes.filter(route => !route.testOnly)
-    published.value = process.env.NODE_ENV === 'development' && official.length === 0 ? routes : official
-    catalogError.value = false
-    loaded = true
-  } catch (_) { catalogError.value = true }
-  if (session.value != null) {
-    const uid = session.value!.uid
-    const key = 'fy-run-' + uid
-    const runId = uni.getStorageSync(key) as string
-    if (runId != null && runId.length > 0) {
-      try {
-        const progress = await secured<RunProgress>('progress', { runId })
-        const combined = published.value.find(route => route.cultureSourceRoutes?.includes(progress.routeId) === true)
-        const partnerRun = (progress.purpose ?? 'solo') !== 'solo'
-        const selected = partnerRun ? null : (combined == null ? progress : await secured<RunProgress | null>('routeProgress', { routeId: combined.id }))
-        if (session.value?.uid === uid && uni.getStorageSync(key) === runId) {
-          activeRun.value = selected
-          if (partnerRun || combined != null) {
-            if (selected == null) uni.removeStorageSync(key)
-            else uni.setStorageSync(key, selected.runId)
-          }
-        }
-      } catch (_) { if (session.value == null) activeRun.value = null }
+    if (call === catalogGeneration && account === accountGeneration) {
+      const official = routes.filter(route => !route.testOnly)
+      published.value = process.env.NODE_ENV === 'development' && official.length === 0 ? routes : official
+      catalogError.value = false
     }
-  } else { activeRun.value = null }
+    loaded = true
+  } catch (_) {
+    if (call === catalogGeneration && account === accountGeneration) catalogError.value = true
+  }
+  if (uid == null || runId.length === 0 || !canApplyProgress(progressCall, account, runId)) return loaded
+
+  try {
+    const progress = await api<RunProgress>('progress', { runId })
+    if (!canApplyProgress(progressCall, account, runId) || progress.runId !== runId) return loaded
+    if ((progress.purpose ?? 'solo') !== 'solo') {
+      uni.removeStorageSync('fy-run-' + uid)
+      setActiveRun(uid, null)
+      return loaded
+    }
+    if (!isSoloSnapshot(progress)) return loaded
+    const combined = published.value.find(route => route.cultureSourceRoutes?.includes(progress.routeId) === true)
+    if (combined == null) {
+      setActiveRun(uid, progress)
+    } else {
+      const selected = await api<RunProgress | null>('routeProgress', { routeId: combined.id })
+      if (!canApplyProgress(progressCall, account, runId)) return loaded
+      if (selected != null && (selected.routeId !== combined.id || !isSoloSnapshot(selected))) return loaded
+      if (selected == null) uni.removeStorageSync('fy-run-' + uid)
+      else uni.setStorageSync('fy-run-' + uid, selected.runId)
+      setActiveRun(uid, selected)
+    }
+  } catch (_) { /* Keep the last verified snapshot for this account and run. */ }
   return loaded
 }
+
+function canApplyProgress(call: number, account: number, runId: string): boolean {
+  return call === progressGeneration && account === accountGeneration && runId === savedRunId()
+}
+
 export async function loadRun(routeId: string, runId: string): Promise<RunProgress> {
   const progress = await secured<RunProgress>('progress', { runId })
   if (progress.routeId !== routeId) throw new Error('NOT_FOUND')
@@ -55,8 +107,9 @@ export async function startRoute(routeId: string): Promise<RunProgress> {
   const uid = session.value!.uid
   const runKey = 'fy-run-' + uid
   const pendingKey = 'fy-start-' + uid + '-' + routeId
-  const selected = activeRun.value
-  if (selected != null && (selected.purpose ?? 'solo') === 'solo' && selected.routeId === routeId && uni.getStorageSync(runKey) === selected.runId) return selected
+  const account = accountGeneration
+  const selected = verifiedActiveRun()
+  if (selected?.routeId === routeId) return selected!
   let progress = await secured<RunProgress | null>('routeProgress', { routeId })
   if (progress == null) {
     let rid = uni.getStorageSync(pendingKey) as string
@@ -64,9 +117,10 @@ export async function startRoute(routeId: string): Promise<RunProgress> {
     const run = await secured<{ id: string }>('start', { routeId, requestId: rid })
     progress = await secured<RunProgress>('progress', { runId: run.id })
   }
-  if (session.value?.uid !== uid) throw new Error('AUTH_REQUIRED')
+  if (session.value?.uid !== uid || account !== accountGeneration) throw new Error('AUTH_REQUIRED')
+  ++progressGeneration
   uni.setStorageSync(runKey, progress.runId)
-  activeRun.value = progress
+  setActiveRun(uid, progress)
   uni.removeStorageSync(pendingKey)
   return progress
 }
@@ -83,7 +137,7 @@ export function summarizeRoute(r: PublishedRoute, run: RunProgress | null): Rout
 export function listRoutes(): RouteSummary[] {
   if (demoEnabled) return demoRoutes
   const routes = published.value.slice()
-  const run = activeRun.value
+  const run = verifiedActiveRun()
   if (run != null) {
     const i = routes.findIndex(r => r.id === run.routeId)
     if (i >= 0) routes[i] = run.snapshot
@@ -98,7 +152,7 @@ export function listNodes(routeId: string | null): RouteNode[] {
   if (demoEnabled) return visibleMapNodes(demoNodes, routeId)
   const result: RouteNode[] = []
   listRoutes().filter(r => routeId == null || r.id === routeId).forEach((r, i) => {
-    const run = activeRun.value
+    const run = verifiedActiveRun()
     const route = run?.routeId === r.id ? run!.snapshot : published.value.find(v => v.id === r.id)
     route?.nodes.forEach((n, j) => { result.push({ ...n, id: r.id + ':' + n.id, routeId: r.id, markerId: i * 100 + j + 1, checked: run?.routeId === r.id && run!.completed.includes(n.id) }) })
   })
