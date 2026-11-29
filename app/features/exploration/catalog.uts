@@ -17,6 +17,7 @@ const runOwner = shallowRef<RunOwner | null>(null)
 let accountGeneration = 0
 let catalogGeneration = 0
 let progressGeneration = 0
+let selectionGeneration = 0
 
 watch(() => session.value?.uid, () => {
   ++accountGeneration
@@ -103,6 +104,7 @@ export async function loadRun(routeId: string, runId: string): Promise<RunProgre
 }
 
 export async function startRoute(routeId: string): Promise<RunProgress> {
+  const selection = ++selectionGeneration
   if (session.value == null || session.value!.expiresAt <= Date.now()) await login()
   const uid = session.value!.uid
   const runKey = 'fy-run-' + uid
@@ -111,18 +113,24 @@ export async function startRoute(routeId: string): Promise<RunProgress> {
   const selected = verifiedActiveRun()
   if (selected?.routeId === routeId) return selected!
   let progress = await secured<RunProgress | null>('routeProgress', { routeId })
+  ensureCurrentSelection(uid, account, selection)
   if (progress == null) {
     let rid = uni.getStorageSync(pendingKey) as string
     if (rid == null || rid.length === 0) { rid = requestId(); uni.setStorageSync(pendingKey, rid) }
     const run = await secured<{ id: string }>('start', { routeId, requestId: rid })
     progress = await secured<RunProgress>('progress', { runId: run.id })
   }
-  if (session.value?.uid !== uid || account !== accountGeneration) throw new Error('AUTH_REQUIRED')
+  ensureCurrentSelection(uid, account, selection)
   ++progressGeneration
   uni.setStorageSync(runKey, progress.runId)
   setActiveRun(uid, progress)
   uni.removeStorageSync(pendingKey)
   return progress
+}
+
+function ensureCurrentSelection(uid: string, account: number, selection: number): void {
+  if (session.value?.uid !== uid || account !== accountGeneration) throw new Error('AUTH_REQUIRED')
+  if (selection !== selectionGeneration) throw new Error('ROUTE_SELECTION_CHANGED')
 }
 
 export function summarizeRoute(r: PublishedRoute, run: RunProgress | null): RouteSummary {

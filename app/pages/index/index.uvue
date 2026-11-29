@@ -155,19 +155,29 @@ async function refreshHomeCatalog(restore: boolean): Promise<void> {
   const state = mapState.value
   const uid = session.value?.uid
   await refreshCatalog()
-  if (!catalogVisible || call !== catalogRequest || session.value?.uid !== uid ||
-      mapState.value !== state || mapInteracted || state.selectedNodeId != null) return
+  const current = mapState.value
+  if (!catalogVisible || call !== catalogRequest || session.value?.uid !== uid || current.routeId !== state.routeId) return
 
-  if (state.routeId == null) {
-    if (!restore || uid == null) return
+  const previousRouteId = current.routeId
+  if (previousRouteId == null) {
+    if (!restore || uid == null || current !== state || mapInteracted || current.selectedNodeId != null) return
     const run = verifiedActiveRun()
     if (run != null) dispatchMapEvent({ type: 'select-route', routeId: run.routeId, viewport: run.snapshot.viewport })
     return
   }
-  const combined = published.value.find(item => item.cultureSourceRoutes?.includes(state.routeId!) === true)
-  if (combined != null) {
-    dispatchMapEvent({ type: 'select-route', routeId: combined.id, viewport: findRoute(combined.id)?.viewport ?? combined.viewport })
+
+  const combined = published.value.find(item => item.cultureSourceRoutes?.includes(previousRouteId) === true)
+  if (combined == null) return
+  const preserveView = current !== state || mapInteracted || current.selectedNodeId != null
+  const viewport = preserveView ? current.viewport : (findRoute(combined.id)?.viewport ?? combined.viewport)
+  dispatchMapEvent({ type: 'select-route', routeId: combined.id, viewport })
+  const priorNode = current.selectedNodeId
+  const prefix = previousRouteId + ':'
+  if (priorNode != null && priorNode.startsWith(prefix)) {
+    const migrated = combined.id + ':' + priorNode.slice(prefix.length)
+    if (listNodes(combined.id).some(node => node.id === migrated)) dispatchMapEvent({ type: 'select-node', nodeId: migrated })
   }
+  if (current.panelExpanded) dispatchMapEvent({ type: 'toggle-panel' })
 }
 
 watch(() => mapState.value.routeId, () => {

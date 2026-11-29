@@ -17,9 +17,10 @@ async function serve() {
       const pathname = new URL(req.url, origin).pathname
       const filename = path.resolve(root, '.' + decodeURIComponent(pathname === '/' ? '/index.html' : pathname))
       if (!filename.startsWith(root + path.sep)) throw Error('Invalid path')
+      const extension = path.extname(filename)
       const file = await fs.readFile(filename)
-      res.setHeader('Content-Type', mime[path.extname(filename)] || 'application/octet-stream')
-      res.end(file)
+      res.setHeader('Content-Type', mime[extension] || 'application/octet-stream')
+      res.end(extension === '.js' ? mockBundle(file.toString('utf8')) : file)
     } catch (_) {
       res.statusCode = 404
       res.end('Not found')
@@ -27,6 +28,12 @@ async function serve() {
   })
   await new Promise((resolve, reject) => server.once('error', reject).listen(8431, '127.0.0.1', resolve))
   return server
+}
+
+function mockBundle(source) {
+  return source.replace(/\b\w+\.callFunction\(\{name:/g, 'window.__mockCloud({name:')
+    // Drive the compiled map's event handlers in the absence of an external map SDK.
+    .replace(/new UTSJSONObject\(\{id:"exploration-map"[^}]*\}\)/, match => '(window.__routeMap = ' + match + ')')
 }
 
 function installFixtures(options) {
@@ -40,6 +47,10 @@ function installFixtures(options) {
     activities: [], chapters: [{ act: 2, title: '博物馆的海上故事', gateText: '' }]
   }
   const other = { ...route, id: 'other', name: '另一条公开路线', nodes: [{ ...point, id: 'other-stop' }], chapters: [] }
+  const combined = { ...route, id: 'combined', name: '合并后的博物馆路线', cultureSourceRoutes: [route.id],
+    viewport: { ...viewport, scale: 12 }, nodes: [{ ...point, title: '合并路线广场' }] }
+  const combinedProgress = { runId: 'run-combined', routeId: combined.id, purpose: 'solo',
+    snapshot: combined, completed: [], activities: [], done: 0, total: 1 }
   // HBuilderX Web stores primitives using uni's type envelope.
   const store = (key, data) => localStorage.setItem(key, JSON.stringify({ type: typeof data, data }))
   if (options.account !== false) {
@@ -69,12 +80,15 @@ function installFixtures(options) {
     let value = null
     if (action === 'catalog') {
       if (fixture.catalogFail) return { result: { code: 'SERVICE_UNAVAILABLE' } }
-      value = [route, other]
+      value = [fixture.merge ? combined : route, other]
     }
     if (action === 'notificationsSummary') value = { unread: token ? 1 : 0 }
     if (action === 'progress' || action === 'routeProgress') {
-      if (action === 'progress' && payload.runId !== (token === 'fixture-B' ? 'run-B' : 'run-A')) return { result: { code: 'NOT_FOUND' } }
-      value = progress(token)
+      if (payload.routeId === 'combined' || payload.runId === 'run-combined') value = combinedProgress
+      else {
+        if (action === 'progress' && payload.runId !== (token === 'fixture-B' ? 'run-B' : 'run-A')) return { result: { code: 'NOT_FOUND' } }
+        value = progress(token)
+      }
       if (fixture.delay && token === 'fixture-A' && action === 'progress') {
         fixture.delay = false
         await new Promise(resolve => { fixture.release = resolve })
@@ -236,6 +250,25 @@ async function flows(open) {
     await page.waitForFunction(() => window.__routeMap.scale === 17)
   })
 
+  await withPage({}, async page => {
+    await button(page, '去馆外打卡').waitFor()
+    await setView(page, true)
+    await page.evaluate(() => {
+      const map = window.__routeMap
+      map.onMarkertap({ markerId: map.markers[0].id })
+    })
+    await exact(page.locator('.node-panel'), '博物馆外广场').waitFor()
+    await page.locator('.map-rail.right .action').filter({ hasText: /^路线$/ }).click()
+    await page.evaluate(() => { window.__fixture.merge = true })
+    await page.goBack()
+    await exact(page.locator('.home-title'), '合并后的博物馆路线').waitFor()
+    await exact(page.locator('.node-panel'), '合并路线广场').waitFor()
+    await page.waitForFunction(() => window.__routeMap.latitude === 22.2 && window.__routeMap.longitude === 113.55 && window.__routeMap.scale === 17)
+    await page.locator('.node-close').click()
+    await button(page, '去馆外打卡').click()
+    await page.waitForURL(/nodeId=combined%(?:25)?3Acourtyard.*runId=run-combined/i)
+  })
+
   await withPage({ delay: true }, async page => {
     await afterProgressStarts(page)
     await showRoute(page, 'other')
@@ -322,7 +355,7 @@ async function flows(open) {
     await exact(page, '继续阅读 ›').waitFor()
     assert.equal(await exact(page, '第 2 幕 · 其他路线不应显示').count(), 0)
   })
-  console.log('Cold restore, check-in submission, map return, late response, account switch, weak network and scoped story verified.')
+  console.log('Cold restore, check-in submission, map return, merged routes, late response, account switch, weak network and scoped story verified.')
 }
 
 async function main() {
@@ -334,15 +367,7 @@ async function main() {
     const open = async (viewport, options = {}) => {
       const context = await browser.newContext({ serviceWorkers: 'block', viewport, permissions: ['geolocation'], geolocation: { latitude: 22.1974, longitude: 113.5413 } })
       await context.addInitScript(installFixtures, options)
-      await context.route('**/*', async route => {
-        if (new URL(route.request().url()).origin !== origin) return route.abort()
-        if (!/\/assets\/.*\.js$/.test(route.request().url())) return route.continue()
-        const response = await route.fetch()
-        let body = (await response.text()).replace(/\b\w+\.callFunction\(\{name:/g, 'window.__mockCloud({name:')
-        // Drive the compiled map's event handlers in the absence of an external map SDK.
-        body = body.replace(/new UTSJSONObject\(\{id:"exploration-map"[^}]*\}\)/, match => '(window.__routeMap = ' + match + ')')
-        await route.fulfill({ response, body })
-      })
+      await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
       const page = await context.newPage()
       page.setDefaultTimeout(8000)
       await page.goto(origin + '/#' + home)
