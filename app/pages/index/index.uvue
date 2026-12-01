@@ -31,7 +31,7 @@
       <text class="node-description">{{ selectedNode.description }}</text>
       <button class="node-action" @click="openCheckin(selectedNode.id)">{{ selectedNode.checked ? '查看我的打卡' : '去打卡' }}</button>
     </view>
-    <view v-else-if="route != null" class="home-bottom">
+    <view v-else-if="route != null" class="home-bottom" :class="mapState.panelExpanded ? '' : 'route-dock'">
       <CurrentRoutePanel :route="route" :action="routeAction" :expanded="mapState.panelExpanded"
         @toggle="togglePanel" @continue-task="continueRoute" />
     </view>
@@ -86,7 +86,7 @@ const route = computed(() => routeForCard(mapState.value.routeId))
 const nodes = computed(() => listNodes(mapState.value.routeId))
 const selectedNode = computed(() => nodes.value.find(node => node.id === mapState.value.selectedNodeId) ?? null)
 const routeAction = computed(() => route.value == null ? null : actionForRoute(route.value!))
-const railBottom = computed(() => 'calc(' + (selectedNode.value != null ? 180 : route.value == null ? 14 : mapState.value.panelExpanded ? 194 : 150) + 'px + env(safe-area-inset-bottom))')
+const railBottom = computed(() => 'calc(' + (selectedNode.value != null ? 180 : route.value == null ? 14 : mapState.value.panelExpanded ? 194 : 84) + 'px + env(safe-area-inset-bottom))')
 const commandedViewport = shallowRef<MapViewport>(mapState.value.viewport)
 const currentLocation = shallowRef<MapPosition | null>(null)
 const locating = ref(false)
@@ -279,6 +279,7 @@ function closeNode(): void {
 .home-message-dot { position: absolute; top: 3px; right: 3px; width: 9px; height: 9px; border-radius: 50%; background: #c73535; border: 2px solid #fffaf7; pointer-events: none; }
 .right { right: 13px; }
 .home-bottom { position: absolute; z-index: 3; left: 13px; right: 13px; bottom: calc(14px + env(safe-area-inset-bottom)); }
+.route-dock { right: auto; width: calc(100% - 26px); max-width: 270px; }
 .node-panel { display: flex; flex-direction: column; gap: 8px; padding: 12px 15px; border-radius: 22px; background: #fffff4; box-shadow: 0 4px 16px #44573624; }
 .node-panel-heading, .node-panel-title { display: flex; flex-direction: row; align-items: center; gap: 8px; }
 .node-panel-title { flex: 1; min-width: 0; }
