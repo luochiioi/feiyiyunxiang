@@ -15,6 +15,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (event: 'node-select', id: string): void
+  (event: 'viewport-interaction'): void
   (event: 'viewport-change', viewport: MapViewport): void
 }>()
 
@@ -33,7 +34,9 @@ function markerTap(event: MarkerEvent): void {
 function regionChange(event: RegionEvent): void {
   const detail = event.detail
   const cause = detail?.causedBy ?? event.causedBy
-  if ((detail?.type ?? event.type) !== 'end' || (cause !== 'drag' && cause !== 'scale' && cause !== 'gesture')) return
+  if (cause !== 'drag' && cause !== 'scale' && cause !== 'gesture') return
+  emit('viewport-interaction')
+  if ((detail?.type ?? event.type) !== 'end') return
   const center = detail?.centerLocation
   const scale = detail?.scale
   if (center != null && scale != null && Number.isFinite(scale)) {
